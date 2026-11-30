@@ -52,6 +52,11 @@ export default function InstallPwaButton() {
   const [showHelp, setShowHelp] = useState(false);
 
   useEffect(() => {
+    // Sincroniza com APIs que só existem no navegador (matchMedia,
+    // localStorage, navigator) — não dá pra ler no primeiro render sem
+    // quebrar a hidratação do SSR, então este é o caso legítimo de
+    // "sincronizar com sistema externo" que o lint não consegue provar.
+    // eslint-disable-next-line react-hooks/set-state-in-effect
     setInstalled(isStandalone());
     setPlatform(detectPlatform());
 

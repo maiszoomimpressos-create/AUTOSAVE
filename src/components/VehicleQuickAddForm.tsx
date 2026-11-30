@@ -1,6 +1,6 @@
 "use client";
 
-import { useActionState, useEffect, useRef, useState } from "react";
+import { useActionState, useRef, useState } from "react";
 import { createVehicle, type VehicleFormState } from "@/app/(app)/veiculos/actions";
 
 const inputClass =
@@ -77,11 +77,6 @@ const EXTRA_FIELD_LABELS: { key: keyof PlateLookupResult; label: string; format?
 ];
 
 export default function VehicleQuickAddForm() {
-  const [state, formAction, pending] = useActionState<VehicleFormState, FormData>(
-    createVehicle,
-    null,
-  );
-
   const [type, setType] = useState("");
   const [manualMode, setManualMode] = useState(false);
 
@@ -109,18 +104,30 @@ export default function VehicleQuickAddForm() {
   const plateInputRef = useRef<HTMLInputElement>(null);
   const [successMsg, setSuccessMsg] = useState<string | null>(null);
 
-  // Salvou com sucesso: avisa e limpa tudo pra já poder cadastrar o
-  // próximo veículo, sem precisar recarregar a página nem apagar campo por
-  // campo. Roda só quando `state` muda de fato (uma vez por submit), nunca
-  // em re-render — senão limparia o formulário toda vez que o componente
-  // atualizasse por outro motivo.
-  useEffect(() => {
-    if (!state?.ok) return;
+  const successTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  // Token de cada busca FIPE: resposta que chegar depois de outra troca de
+  // tipo/marca é descartada, senão dá corrida e aparecem modelos da marca
+  // anterior no select.
+  const marcasRequestRef = useRef(0);
+  const modelosRequestRef = useRef(0);
 
+  // Chamado pelo wrapper da action acima depois de um submit bem-sucedido:
+  // limpa tudo pra já poder cadastrar o próximo veículo, sem recarregar a
+  // página nem apagar campo por campo.
+  function resetFormAfterSuccess() {
     formRef.current?.reset();
+    marcasRequestRef.current++;
+    modelosRequestRef.current++;
+
     setType("");
     setManualMode(false);
+    setMarcas([]);
+    setMarcasLoading(false);
+    setMarcasError(false);
     setSelectedMarca("");
+    setModelos([]);
+    setModelosLoading(false);
+    setModelosError(false);
     setSelectedModelo("");
     setManualBrand("");
     setManualModel("");
@@ -131,79 +138,118 @@ export default function VehicleQuickAddForm() {
     setSuccessMsg("✓ Veículo adicionado com sucesso.");
     plateInputRef.current?.focus();
 
-    const timer = setTimeout(() => setSuccessMsg(null), 5000);
-    return () => clearTimeout(timer);
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [state]);
+    if (successTimerRef.current) clearTimeout(successTimerRef.current);
+    successTimerRef.current = setTimeout(() => setSuccessMsg(null), 5000);
+  }
+
+  const [state, formAction, pending] = useActionState<VehicleFormState, FormData>(
+    async (prevState, formData) => {
+      const result = await createVehicle(prevState, formData);
+      // Reseta só quando o servidor confirmou o salvamento — em erro o
+      // formulário fica como está pra pessoa corrigir. Fica no wrapper da
+      // action (e não num useEffect) porque é reação a um evento, não a um
+      // render: assim o efeito de cascata some e o lint fica limpo.
+      if (result?.ok) resetFormAfterSuccess();
+      return result;
+    },
+    null,
+  );
 
   const fipeEligible = FIPE_ELIGIBLE.has(type) && !manualMode;
 
-  // Tipo mudou: reseta marca/modelo e busca as marcas da FIPE pro novo tipo.
-  useEffect(() => {
+  function resetFipeSelection() {
     setSelectedMarca("");
     setSelectedModelo("");
     setModelos([]);
+    setModelosLoading(false);
+    setModelosError(false);
+  }
 
-    if (!FIPE_ELIGIBLE.has(type) || manualMode) {
-      setMarcas([]);
-      return;
-    }
-
-    let cancelled = false;
+  async function loadMarcas(vehicleType: string) {
+    const token = ++marcasRequestRef.current;
     setMarcasLoading(true);
     setMarcasError(false);
 
-    fetch(`/api/fipe/marcas?type=${type}`)
-      .then((res) => (res.ok ? res.json() : Promise.reject()))
-      .then((data) => {
-        if (!cancelled) setMarcas(data.marcas ?? []);
-      })
-      .catch(() => {
-        if (!cancelled) setMarcasError(true);
-      })
-      .finally(() => {
-        if (!cancelled) setMarcasLoading(false);
-      });
-
-    return () => {
-      cancelled = true;
-    };
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [type, manualMode]);
-
-  // Marca mudou: busca os modelos dela.
-  useEffect(() => {
-    setSelectedModelo("");
-
-    if (!selectedMarca || !fipeEligible) {
-      setModelos([]);
-      return;
+    try {
+      const res = await fetch(`/api/fipe/marcas?type=${vehicleType}`);
+      if (!res.ok) throw new Error("fipe marcas");
+      const data = await res.json();
+      if (token === marcasRequestRef.current) setMarcas(data.marcas ?? []);
+    } catch {
+      if (token === marcasRequestRef.current) setMarcasError(true);
+    } finally {
+      if (token === marcasRequestRef.current) setMarcasLoading(false);
     }
+  }
 
-    const marca = marcas.find((m) => m.nome === selectedMarca);
+  async function loadModelos(vehicleType: string, marcaNome: string) {
+    const marca = marcas.find((m) => m.nome === marcaNome);
     if (!marca) return;
 
-    let cancelled = false;
+    const token = ++modelosRequestRef.current;
     setModelosLoading(true);
     setModelosError(false);
 
-    fetch(`/api/fipe/modelos?type=${type}&marca=${marca.codigo}`)
-      .then((res) => (res.ok ? res.json() : Promise.reject()))
-      .then((data) => {
-        if (!cancelled) setModelos(data.modelos ?? []);
-      })
-      .catch(() => {
-        if (!cancelled) setModelosError(true);
-      })
-      .finally(() => {
-        if (!cancelled) setModelosLoading(false);
-      });
+    try {
+      const res = await fetch(
+        `/api/fipe/modelos?type=${vehicleType}&marca=${marca.codigo}`,
+      );
+      if (!res.ok) throw new Error("fipe modelos");
+      const data = await res.json();
+      if (token === modelosRequestRef.current) setModelos(data.modelos ?? []);
+    } catch {
+      if (token === modelosRequestRef.current) setModelosError(true);
+    } finally {
+      if (token === modelosRequestRef.current) setModelosLoading(false);
+    }
+  }
 
-    return () => {
-      cancelled = true;
-    };
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [selectedMarca]);
+  // Tipo mudou: zera a seleção FIPE e recarrega as marcas do novo tipo.
+  function handleTypeChange(value: string) {
+    setType(value);
+    resetFipeSelection();
+
+    if (FIPE_ELIGIBLE.has(value) && !manualMode) {
+      void loadMarcas(value);
+    } else {
+      marcasRequestRef.current++;
+      setMarcas([]);
+      setMarcasLoading(false);
+      setMarcasError(false);
+    }
+  }
+
+  // Alternou entre selects FIPE e texto livre.
+  function handleManualModeToggle() {
+    const nextManual = !manualMode;
+    setManualMode(nextManual);
+    resetFipeSelection();
+
+    if (!nextManual && FIPE_ELIGIBLE.has(type)) {
+      void loadMarcas(type);
+    } else {
+      marcasRequestRef.current++;
+      setMarcas([]);
+      setMarcasLoading(false);
+      setMarcasError(false);
+    }
+  }
+
+  // Marca mudou: zera o modelo e busca os modelos dela.
+  function handleMarcaChange(value: string) {
+    setSelectedMarca(value);
+    setSelectedModelo("");
+    setModelos([]);
+
+    if (!value || !fipeEligible) {
+      modelosRequestRef.current++;
+      setModelosLoading(false);
+      setModelosError(false);
+      return;
+    }
+
+    void loadModelos(type, value);
+  }
 
   const showFipeSelects = fipeEligible && !marcasError;
 
@@ -292,7 +338,7 @@ export default function VehicleQuickAddForm() {
       <select
         name="type"
         value={type}
-        onChange={(e) => setType(e.target.value)}
+        onChange={(e) => handleTypeChange(e.target.value)}
         className={inputClass}
       >
         <option value="">Tipo (opcional)</option>
@@ -308,7 +354,7 @@ export default function VehicleQuickAddForm() {
           <select
             name="brand"
             value={selectedMarca}
-            onChange={(e) => setSelectedMarca(e.target.value)}
+            onChange={(e) => handleMarcaChange(e.target.value)}
             disabled={marcasLoading}
             className={inputClass}
           >
@@ -382,7 +428,7 @@ export default function VehicleQuickAddForm() {
       {FIPE_ELIGIBLE.has(type) && (
         <button
           type="button"
-          onClick={() => setManualMode((v) => !v)}
+          onClick={handleManualModeToggle}
           className="col-span-full self-start text-left text-xs text-ink-muted underline hover:text-ink"
         >
           {manualMode ? "Usar tabela FIPE (marca/modelo)" : "Prefiro digitar marca/modelo manualmente"}
