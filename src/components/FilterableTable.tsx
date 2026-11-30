@@ -21,6 +21,8 @@ export default function FilterableTable({
   renderRowActions,
   searchKeys,
   searchPlaceholder = "Pesquisar...",
+  dedupeKey,
+  dedupeLabel = "registro",
 }: {
   columns: Column[];
   rows: Row[];
@@ -30,6 +32,10 @@ export default function FilterableTable({
   /** Row keys to match against when the user types in the search box. */
   searchKeys?: string[];
   searchPlaceholder?: string;
+  /** Row key whose repeated values should be collapsed to one row (keeps the first occurrence). */
+  dedupeKey?: string;
+  /** Noun used in the "mostrar só 1 por..." toggle label. */
+  dedupeLabel?: string;
 }) {
   const defaultSet = new Set(defaultVisible);
   const [visible, setVisible] = useState<Set<string>>(
@@ -37,10 +43,11 @@ export default function FilterableTable({
   );
   const [filterOpen, setFilterOpen] = useState(false);
   const [query, setQuery] = useState("");
+  const [dedupe, setDedupe] = useState(true);
 
   const activeColumns = columns.filter((c) => visible.has(c.key));
 
-  const visibleRows = useMemo(() => {
+  const searchedRows = useMemo(() => {
     if (!searchKeys?.length) return rows;
     const needle = normalize(query);
     if (!needle) return rows;
@@ -48,6 +55,31 @@ export default function FilterableTable({
       searchKeys.some((key) => normalize(row[key]).includes(needle)),
     );
   }, [rows, searchKeys, query]);
+
+  const duplicateCount = useMemo(() => {
+    if (!dedupeKey) return 0;
+    const seen = new Set<string>();
+    let dupes = 0;
+    for (const row of searchedRows) {
+      const value = normalize(row[dedupeKey]);
+      if (!value) continue;
+      if (seen.has(value)) dupes += 1;
+      else seen.add(value);
+    }
+    return dupes;
+  }, [searchedRows, dedupeKey]);
+
+  const visibleRows = useMemo(() => {
+    if (!dedupeKey || !dedupe) return searchedRows;
+    const seen = new Set<string>();
+    return searchedRows.filter((row) => {
+      const value = normalize(row[dedupeKey]);
+      if (!value) return true;
+      if (seen.has(value)) return false;
+      seen.add(value);
+      return true;
+    });
+  }, [searchedRows, dedupeKey, dedupe]);
 
   function toggle(key: string) {
     setVisible((prev) => {
@@ -71,6 +103,23 @@ export default function FilterableTable({
             className="w-full max-w-sm rounded-lg border border-line bg-elevated px-3 py-2 text-sm text-ink placeholder:text-ink-muted focus:border-accent focus:outline-none"
           />
         </div>
+      ) : null}
+
+      {dedupeKey ? (
+        <label className="flex items-center gap-2 text-sm text-ink-muted">
+          <input
+            type="checkbox"
+            checked={dedupe}
+            onChange={(e) => setDedupe(e.target.checked)}
+            className="accent-accent"
+          />
+          Mostrar só 1 por {dedupeLabel}
+          {duplicateCount > 0 && (
+            <span className="text-xs text-ink-muted">
+              ({duplicateCount} duplicado{duplicateCount > 1 ? "s" : ""} escondido{duplicateCount > 1 ? "s" : ""})
+            </span>
+          )}
+        </label>
       ) : null}
 
       <div className="flex flex-col gap-2 rounded-xl border border-line bg-elevated p-4">

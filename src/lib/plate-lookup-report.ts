@@ -1,8 +1,5 @@
 import { createAdminClient } from "@/lib/supabase/admin";
-
-// Preço confirmado pela APIBrasil pro endpoint de consulta de veículos
-// (ver src/app/api/plate-lookup/route.ts) — configurável caso o plano mude.
-const COST_PER_CALL = Number(process.env.APIBRASIL_COST_PER_CALL) || 0.08;
+import { APIBRASIL_COST_PER_CALL as COST_PER_CALL } from "@/lib/apibrasil";
 
 export type PlateLookupReport = {
   /** Total de tentativas de busca de placa já feitas. */

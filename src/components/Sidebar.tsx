@@ -14,7 +14,7 @@ type NavItem = {
 type NavGroup = {
   label: string;
   icon: string;
-  children: NavItem[];
+  children: (NavItem | NavGroup)[];
 };
 
 const NAV: (NavItem | NavGroup)[] = [
@@ -28,14 +28,38 @@ const NAV: (NavItem | NavGroup)[] = [
       { href: "/enderecos", label: "Endereços", icon: "📍" },
     ],
   },
+  {
+    label: "Documentos",
+    icon: "📄",
+    children: [
+      {
+        label: "Usuários",
+        icon: "🙍",
+        children: [{ href: "/documentos/usuarios/cnh", label: "CNH", icon: "🪪" }],
+      },
+      {
+        label: "Veículos",
+        icon: "🚗",
+        children: [{ href: "/documentos/veiculos/crlv", label: "CRLV", icon: "📄" }],
+      },
+    ],
+  },
   { href: "/api-docs", label: "API", icon: "🔌" },
   { href: "/relatorios", label: "Relatórios", icon: "📊" },
   { href: "/saldo", label: "Saldo", icon: "💰" },
-  { href: "/documentos", label: "Documentos", icon: "📄", disabled: true },
 ];
 
 function isGroup(item: NavItem | NavGroup): item is NavGroup {
   return "children" in item;
+}
+
+// Um grupo "tem filho ativo" se a rota atual bater com um NavItem em
+// qualquer profundidade abaixo dele — precisa descer recursivamente porque
+// agora um grupo pode conter outro grupo (Documentos > Usuários > CNH).
+function groupHasActiveChild(group: NavGroup, pathname: string): boolean {
+  return group.children.some((child) =>
+    isGroup(child) ? groupHasActiveChild(child, pathname) : pathname === child.href,
+  );
 }
 
 function NavLink({
@@ -75,13 +99,14 @@ function NavGroupItem({
   group,
   pathname,
   onNavigate,
+  depth = 0,
 }: {
   group: NavGroup;
   pathname: string;
   onNavigate: () => void;
+  depth?: number;
 }) {
-  const hasActiveChild = group.children.some((c) => pathname === c.href);
-  const [open, setOpen] = useState(hasActiveChild);
+  const [open, setOpen] = useState(groupHasActiveChild(group, pathname));
 
   return (
     <div className="flex flex-col gap-1">
@@ -101,14 +126,24 @@ function NavGroupItem({
       </button>
       {open && (
         <div className="ml-4 flex flex-col gap-1 border-l border-steel-line pl-2">
-          {group.children.map((child) => (
-            <NavLink
-              key={child.href}
-              item={child}
-              active={pathname === child.href}
-              onNavigate={onNavigate}
-            />
-          ))}
+          {group.children.map((child) =>
+            isGroup(child) ? (
+              <NavGroupItem
+                key={child.label}
+                group={child}
+                pathname={pathname}
+                onNavigate={onNavigate}
+                depth={depth + 1}
+              />
+            ) : (
+              <NavLink
+                key={child.href}
+                item={child}
+                active={pathname === child.href}
+                onNavigate={onNavigate}
+              />
+            ),
+          )}
         </div>
       )}
     </div>

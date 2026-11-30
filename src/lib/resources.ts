@@ -61,6 +61,11 @@ export const RESOURCES = {
       { field: "state", label: "UF" },
       { field: "complement", label: "Complemento" },
       { field: "address_type", label: "Tipo de endereço (casa/apartamento)" },
+      { field: "cnh_number", label: "Número da CNH" },
+      { field: "cnh_category", label: "Categoria da CNH" },
+      { field: "cnh_state", label: "UF emissora da CNH" },
+      { field: "cnh_expiry_date", label: "Validade da CNH" },
+      { field: "cnh_has_ear", label: "Possui EAR" },
     ] satisfies FieldDef[],
   },
   places: {

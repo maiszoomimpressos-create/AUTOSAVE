@@ -8,6 +8,11 @@ const APIBRASIL_URL = "https://gateway.apibrasil.io/api/v2/consulta/veiculos/cre
 // demorar bem mais que uma chamada de API comum.
 const REQUEST_TIMEOUT_MS = 90_000;
 
+// Preço confirmado pela APIBrasil pro endpoint de consulta de veículos —
+// configurável caso o plano mude. Usado como fallback quando a resposta da
+// consulta não vem com `valor_consulta` (ver ApiBrasilLookupResult.cost).
+export const APIBRASIL_COST_PER_CALL = Number(process.env.APIBRASIL_COST_PER_CALL) || 0.08;
+
 export type ApiBrasilVehicleData = {
   placa: string;
   placaMercosul?: string;
@@ -50,7 +55,7 @@ type ApiBrasilCreditsResponse = {
 };
 
 export type ApiBrasilLookupResult =
-  | { ok: true; data: ApiBrasilVehicleData; homolog: boolean }
+  | { ok: true; data: ApiBrasilVehicleData; homolog: boolean; cost: number }
   | { ok: false; reason: string };
 
 // Lê o token só na hora da chamada (não no import) — assim o "unset" continua
@@ -150,5 +155,10 @@ export async function lookupVehicleByPlate(plate: string): Promise<ApiBrasilLook
     return { ok: false, reason: "not_found" };
   }
 
-  return { ok: true, data: payload.data, homolog: payload.homolog === true };
+  // `valor_consulta` é o custo real dessa chamada específica, segundo a
+  // própria APIBrasil — prevalece sobre a constante fixa quando vem
+  // preenchido (plano pode variar por conta/consulta).
+  const cost = typeof payload.valor_consulta === "number" ? payload.valor_consulta : APIBRASIL_COST_PER_CALL;
+
+  return { ok: true, data: payload.data, homolog: payload.homolog === true, cost };
 }

@@ -57,6 +57,8 @@ export default function CustomerTypeFilter({
         rows={filteredRows}
         defaultVisible={defaultVisible}
         emptyMessage={emptyMessage}
+        searchKeys={["full_name", "trade_name", "email", "cpf", "cnpj", "phone"]}
+        searchPlaceholder="Pesquisar por nome, e-mail, CPF, CNPJ ou telefone..."
         renderRowActions={(row) => (
           <div className="flex items-center gap-3">
             <button

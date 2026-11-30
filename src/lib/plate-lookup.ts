@@ -17,6 +17,9 @@ const DAILY_CAP = Number(process.env.PLATE_LOOKUP_DAILY_CAP) || 50;
 export type PlateLookupResult = {
   found: boolean;
   source?: "database" | "cache" | "api";
+  // Valor gasto NESSA chamada. 0 pra "database"/"cache" (já era grátis ou já
+  // tinha sido pago antes) — só "api" carrega custo de verdade.
+  cost?: number;
   plate?: string;
   brand?: string | null;
   model?: string | null;
@@ -115,6 +118,7 @@ export async function resolvePlateLookup(plate: string, workspaceId: string): Pr
     return {
       found: true,
       source: "database",
+      cost: 0,
       plate: existing.plate,
       brand: existing.brand,
       model: existing.model,
@@ -148,6 +152,7 @@ export async function resolvePlateLookup(plate: string, workspaceId: string): Pr
     return {
       found: true,
       source: "cache",
+      cost: 0,
       plate: cached.plate,
       brand: cached.brand,
       model: cached.model,
@@ -281,6 +286,7 @@ export async function resolvePlateLookup(plate: string, workspaceId: string): Pr
   return {
     found: true,
     source: "api",
+    cost: result.cost,
     plate,
     brand: cacheRow.brand as string | null,
     model: cacheRow.model as string | null,

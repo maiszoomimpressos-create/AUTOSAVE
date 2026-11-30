@@ -1,4 +1,4 @@
-import { NextResponse } from "next/server";
+import { NextResponse, after } from "next/server";
 import { requireApiKey } from "@/lib/api-auth";
 import { createAdminClient } from "@/lib/supabase/admin";
 import {
@@ -16,6 +16,9 @@ import {
 import { notifyWebhooks } from "@/lib/webhooks";
 import { classifyForVehicleRecord } from "@/lib/vehicle-classifier";
 import { resolvePlateLookup } from "@/lib/plate-lookup";
+import { logSearch } from "@/lib/search-logs";
+import { logSync } from "@/lib/sync-logs";
+import { enrichVehicleNow } from "@/lib/enrichment/run";
 
 type Row = Record<string, unknown>;
 
@@ -115,13 +118,23 @@ async function ensureVehicleFromLookup(
     fields.name = ([fields.brand, fields.model].filter(Boolean).join(" ") || plate) as string;
   }
 
-  const { error } = await supabase.from("vehicles").insert(fields);
+  const { data: created, error } = await supabase
+    .from("vehicles")
+    .insert(fields)
+    .select("id, chassis_number")
+    .single();
   if (error) {
     // Best-effort — a placa continua achável via cache/APIBrasil mesmo se
     // essa criação falhar (ex.: corrida rara com outra chamada simultânea
     // pra mesma placa); não pode derrubar a resposta da busca.
     console.error(`[api/v1/vehicles] falha ao criar veículo automático pra placa ${plate}:`, error.message);
+    return;
   }
+
+  // Enriquecimento sob demanda (specs técnicas via vPIC/Vehicles.dev) — fora
+  // do fluxo de resposta, não pode atrasar a busca de placa esperando essas
+  // APIs externas responderem.
+  after(() => enrichVehicleNow(created.id, created.chassis_number));
 }
 
 export async function GET(request: Request) {
@@ -169,6 +182,12 @@ export async function GET(request: Request) {
     registered: true,
   }));
 
+  // De onde o resultado saiu, pro log de buscas (histórico em /saldo) — parte
+  // já "database" porque achou direto na tabela `vehicles` acima; só muda se
+  // cair no resolvePlateLookup logo abaixo (source real: database/cache/api).
+  let searchSource: "database" | "cache" | "api" | null = vehicles.length > 0 ? "database" : null;
+  let searchCost = 0;
+
   // Achado real (18/08/2026, pedido do dono — integração Tipo7/estacionamento):
   // pra quem usa este recurso pra reconhecer carro na entrada de um evento, a
   // maioria das placas nunca passou por aqui antes — sem isso, a busca sempre
@@ -182,6 +201,8 @@ export async function GET(request: Request) {
   // segue com preenchimento manual (é o que o Tipo7 já faz).
   if (vehicles.length === 0 && plate.length === 7) {
     const resolved = await resolvePlateLookup(plate, auth.key.workspace_id);
+    searchSource = resolved.source ?? null;
+    searchCost = resolved.cost ?? 0;
     if (resolved.found) {
       const fullRecord: Row = {
         plate: resolved.plate ?? plate,
@@ -214,6 +235,18 @@ export async function GET(request: Request) {
     }
   }
 
+  // Best-effort, não bloqueia a resposta — ver logSearch em search-logs.ts.
+  await logSearch({
+    workspaceId: auth.key.workspace_id,
+    apiKeyId: auth.key.id,
+    channel: auth.key.name,
+    resource: "vehicles",
+    query: plate,
+    found: vehicles.length > 0,
+    source: searchSource,
+    cost: searchCost,
+  });
+
   return NextResponse.json({ found: vehicles.length > 0, vehicles });
 }
 
@@ -244,20 +277,32 @@ export async function POST(request: Request) {
   // Enum columns: reject bad values here with a clean 400 instead of letting
   // it fall through to Postgres and coming back as a raw 500.
   if (typeof fields.type === "string" && !VEHICLE_TYPE_VALUES.includes(fields.type as never)) {
-    return NextResponse.json(
-      {
-        error: `Valor inválido para 'type': "${fields.type}". Valores aceitos: ${VEHICLE_TYPE_VALUES.join(", ")}.`,
-      },
-      { status: 400 },
-    );
+    const message = `Valor inválido para 'type': "${fields.type}". Valores aceitos: ${VEHICLE_TYPE_VALUES.join(", ")}.`;
+    await logSync({
+      workspaceId,
+      apiKeyId: auth.key.id,
+      channel: auth.key.name,
+      resource: "vehicles",
+      identifier: plate,
+      operation: "error",
+      success: false,
+      errorMessage: message,
+    });
+    return NextResponse.json({ error: message }, { status: 400 });
   }
   if (typeof fields.status === "string" && !VEHICLE_STATUS_VALUES.includes(fields.status as never)) {
-    return NextResponse.json(
-      {
-        error: `Valor inválido para 'status': "${fields.status}". Valores aceitos: ${VEHICLE_STATUS_VALUES.join(", ")}.`,
-      },
-      { status: 400 },
-    );
+    const message = `Valor inválido para 'status': "${fields.status}". Valores aceitos: ${VEHICLE_STATUS_VALUES.join(", ")}.`;
+    await logSync({
+      workspaceId,
+      apiKeyId: auth.key.id,
+      channel: auth.key.name,
+      resource: "vehicles",
+      identifier: plate,
+      operation: "error",
+      success: false,
+      errorMessage: message,
+    });
+    return NextResponse.json({ error: message }, { status: 400 });
   }
 
   // Any field sent that isn't one of our known columns is treated as a custom
@@ -314,6 +359,16 @@ export async function POST(request: Request) {
 
   if (findError) {
     console.error("[api/v1/vehicles POST lookup]", findError.message);
+    await logSync({
+      workspaceId,
+      apiKeyId: auth.key.id,
+      channel: auth.key.name,
+      resource: "vehicles",
+      identifier: plate,
+      operation: "error",
+      success: false,
+      errorMessage: findError.message,
+    });
     return NextResponse.json({ error: findError.message }, { status: 500 });
   }
 
@@ -332,6 +387,16 @@ export async function POST(request: Request) {
 
     if (error) {
       console.error("[api/v1/vehicles POST update]", error.message);
+      await logSync({
+        workspaceId,
+        apiKeyId: auth.key.id,
+        channel: auth.key.name,
+        resource: "vehicles",
+        identifier: plate,
+        operation: "error",
+        success: false,
+        errorMessage: error.message,
+      });
       return NextResponse.json({ error: error.message }, { status: 500 });
     }
 
@@ -341,6 +406,16 @@ export async function POST(request: Request) {
       event: "updated",
       record: flattenRecord(data as unknown as Row),
       skipKeyId: auth.key.id,
+    });
+
+    await logSync({
+      workspaceId,
+      apiKeyId: auth.key.id,
+      channel: auth.key.name,
+      resource: "vehicles",
+      identifier: plate,
+      operation: "updated",
+      success: true,
     });
 
     return NextResponse.json({ vehicle: flattenRecord(data as unknown as Row), created: false }, { status: 200 });
@@ -358,8 +433,20 @@ export async function POST(request: Request) {
 
   if (error) {
     console.error("[api/v1/vehicles POST insert]", error.message);
+    await logSync({
+      workspaceId,
+      apiKeyId: auth.key.id,
+      channel: auth.key.name,
+      resource: "vehicles",
+      identifier: plate,
+      operation: "error",
+      success: false,
+      errorMessage: error.message,
+    });
     return NextResponse.json({ error: error.message }, { status: 500 });
   }
+
+  after(() => enrichVehicleNow(data.id as string, (data.chassis_number as string | null) ?? null));
 
   await notifyWebhooks({
     workspaceId,
@@ -367,6 +454,16 @@ export async function POST(request: Request) {
     event: "created",
     record: flattenRecord(data as unknown as Row),
     skipKeyId: auth.key.id,
+  });
+
+  await logSync({
+    workspaceId,
+    apiKeyId: auth.key.id,
+    channel: auth.key.name,
+    resource: "vehicles",
+    identifier: plate,
+    operation: "created",
+    success: true,
   });
 
   return NextResponse.json({ vehicle: flattenRecord(data as unknown as Row), created: true }, { status: 201 });

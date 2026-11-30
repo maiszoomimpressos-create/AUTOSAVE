@@ -1,9 +1,11 @@
 "use server";
 
 import { revalidatePath } from "next/cache";
+import { after } from "next/server";
 import { createAdminClient } from "@/lib/supabase/admin";
 import { normalizePlate, VEHICLE_STATUS_VALUES, VEHICLE_TYPE_VALUES } from "@/lib/vehicles-api";
 import { classifyForVehicleRecord } from "@/lib/vehicle-classifier";
+import { enrichVehicleNow } from "@/lib/enrichment/run";
 
 // `ok` distingue "acabou de salvar com sucesso" do estado inicial (null) —
 // se sucesso também fosse `null`, useActionState não teria como notificar
@@ -88,11 +90,19 @@ export async function createVehicle(
   });
   Object.assign(insertRow, classification);
 
-  const { error } = await supabase.from("vehicles").insert(insertRow);
+  const { data: created, error } = await supabase
+    .from("vehicles")
+    .insert(insertRow)
+    .select("id, chassis_number")
+    .single();
 
   if (error) {
     return { error: error.message };
   }
+
+  // Enriquecimento sob demanda (specs técnicas via vPIC/Vehicles.dev) — fora
+  // do fluxo de resposta, não atrasa a confirmação do cadastro manual.
+  after(() => enrichVehicleNow(created.id, created.chassis_number));
 
   revalidatePath("/veiculos");
   return { ok: true };

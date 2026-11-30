@@ -1,6 +1,10 @@
 import { getAccountBalance } from "@/lib/apibrasil";
 import { getBalanceAlertSettings } from "@/lib/balance-alert";
+import { listRecentSearchLogs } from "@/lib/search-logs";
+import { listRecentSyncLogs } from "@/lib/sync-logs";
 import BalanceAlertCard from "@/components/BalanceAlertCard";
+import SearchLogTable from "@/components/SearchLogTable";
+import SyncLogTable from "@/components/SyncLogTable";
 
 function formatBRL(value: number): string {
   return value.toLocaleString("pt-BR", { style: "currency", currency: "BRL" });
@@ -20,9 +24,12 @@ function failureLabel(reason: string): string {
 }
 
 export default async function SaldoPage() {
-  const [result, alertSettings] = await Promise.all([
+  const workspaceId = process.env.DEFAULT_WORKSPACE_ID!;
+  const [result, alertSettings, searchLogs, syncLogs] = await Promise.all([
     getAccountBalance(),
-    getBalanceAlertSettings(process.env.DEFAULT_WORKSPACE_ID!),
+    getBalanceAlertSettings(workspaceId),
+    listRecentSearchLogs(workspaceId),
+    listRecentSyncLogs(workspaceId),
   ]);
 
   return (
@@ -49,6 +56,37 @@ export default async function SaldoPage() {
               página pra tentar de novo.
             </p>
           )}
+        </div>
+      </div>
+
+      <div className="flex flex-col gap-3">
+        <div>
+          <h2 className="text-base font-semibold text-ink">Histórico de buscas</h2>
+          <p className="mt-1 text-sm text-ink-muted">
+            Data/hora e por qual meio (Tipo7, Mai Drive ou outra integração
+            conectada via chave de API) cada busca de placa ou cliente foi
+            feita — de onde o resultado saiu (base local ou API Brasil) e
+            quanto essa consulta custou. Mostrando as últimas {searchLogs.length}.
+          </p>
+        </div>
+
+        <div className="rounded-xl border border-line bg-elevated">
+          <SearchLogTable logs={searchLogs} />
+        </div>
+      </div>
+
+      <div className="flex flex-col gap-3">
+        <div>
+          <h2 className="text-base font-semibold text-ink">Histórico de sincronização</h2>
+          <p className="mt-1 text-sm text-ink-muted">
+            Toda gravação de veículo ou cliente feita por uma integração
+            conectada via chave de API — sucesso ou erro, com o motivo.
+            Mostrando as últimas {syncLogs.length}.
+          </p>
+        </div>
+
+        <div className="rounded-xl border border-line bg-elevated">
+          <SyncLogTable logs={syncLogs} />
         </div>
       </div>
     </div>

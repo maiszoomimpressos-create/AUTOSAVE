@@ -101,6 +101,8 @@ export default function PlaceTable({
         emptyMessage={emptyMessage}
         searchKeys={["name", "address", "street", "neighborhood", "city", "postal_code", "query_norm"]}
         searchPlaceholder="Pesquisar por nome, rua, bairro, cidade, CEP, endereço ou busca..."
+        dedupeKey="place_id"
+        dedupeLabel="lugar"
         renderRowActions={(row) => {
           const invalid = Boolean(row.invalidated_at);
           return (

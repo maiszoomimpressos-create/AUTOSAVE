@@ -8,6 +8,8 @@ import {
   ensureFieldDefinitions,
 } from "@/lib/custom-fields";
 import { notifyWebhooks } from "@/lib/webhooks";
+import { logSearch } from "@/lib/search-logs";
+import { logSync } from "@/lib/sync-logs";
 
 function flattenRecord(row: Row): Row {
   const customFields = (row.custom_fields as Row | null) ?? {};
@@ -92,6 +94,22 @@ export async function GET(request: Request) {
   ]);
 
   const result = customer ? flattenCustom(customer as unknown as Row, custom) : null;
+
+  // Best-effort, não bloqueia a resposta — ver logSearch em search-logs.ts.
+  // Registra o identificador de fato usado na busca (o primeiro que veio
+  // preenchido, na mesma ordem de prioridade do findRowByAnyKey acima).
+  await logSearch({
+    workspaceId: auth.key.workspace_id,
+    apiKeyId: auth.key.id,
+    channel: auth.key.name,
+    resource: "customers",
+    query: externalId || cpfParam || cnpjParam || emailParam || "",
+    found: !!result,
+    // Busca de cliente nunca sai do nosso banco (não tem integração com
+    // APIBrasil pra clientes) — sempre "database" quando acha, sem custo.
+    source: result ? "database" : null,
+    cost: 0,
+  });
 
   return NextResponse.json({ found: !!result, customer: result });
 }
@@ -201,6 +219,16 @@ export async function POST(request: Request) {
         error.code === "23505"
           ? "CPF, CNPJ ou e-mail já usado por outro cliente neste workspace."
           : error.message;
+      await logSync({
+        workspaceId,
+        apiKeyId: auth.key.id,
+        channel: auth.key.name,
+        resource: "customers",
+        identifier: externalId || cpfValue || cnpjValue || emailValue,
+        operation: "error",
+        success: false,
+        errorMessage: message,
+      });
       return NextResponse.json({ error: message }, { status });
     }
 
@@ -210,6 +238,16 @@ export async function POST(request: Request) {
       event: "updated",
       record: flattenRecord(data as unknown as Row),
       skipKeyId: auth.key.id,
+    });
+
+    await logSync({
+      workspaceId,
+      apiKeyId: auth.key.id,
+      channel: auth.key.name,
+      resource: "customers",
+      identifier: externalId || cpfValue || cnpjValue || emailValue,
+      operation: "updated",
+      success: true,
     });
 
     return NextResponse.json({ customer: data, created: false }, { status: 200 });
@@ -227,6 +265,16 @@ export async function POST(request: Request) {
       error.code === "23505"
         ? "CPF ou e-mail já usado por outro cliente neste workspace."
         : error.message;
+    await logSync({
+      workspaceId,
+      apiKeyId: auth.key.id,
+      channel: auth.key.name,
+      resource: "customers",
+      identifier: externalId || cpfValue || cnpjValue || emailValue,
+      operation: "error",
+      success: false,
+      errorMessage: message,
+    });
     return NextResponse.json({ error: message }, { status });
   }
 
@@ -236,6 +284,16 @@ export async function POST(request: Request) {
     event: "created",
     record: flattenRecord(data as unknown as Row),
     skipKeyId: auth.key.id,
+  });
+
+  await logSync({
+    workspaceId,
+    apiKeyId: auth.key.id,
+    channel: auth.key.name,
+    resource: "customers",
+    identifier: externalId || cpfValue || cnpjValue || emailValue,
+    operation: "created",
+    success: true,
   });
 
   return NextResponse.json({ customer: data, created: true }, { status: 201 });
